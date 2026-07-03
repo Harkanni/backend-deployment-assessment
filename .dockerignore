@@ -1,0 +1,29 @@
+# Git
+.git
+.gitignore
+
+# Terraform
+terraform/
+
+# Evidence and docs
+evidence/
+README.md
+
+# Docker files (not needed in build context)
+docker-compose.yml
+.dockerignore
+
+# Environment files
+.env
+*.env
+
+# MongoDB keyfile
+mongodb.key
+
+# Go test files
+**/*_test.go
+**/testdata/
+
+# OS artifacts
+.DS_Store
+Thumbs.db

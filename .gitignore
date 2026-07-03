@@ -1,0 +1,19 @@
+# Environment files — never commit real secrets
+.env
+terraform/terraform.tfvars
+
+# MongoDB keyfile — generate fresh on each server
+mongodb.key
+
+# Terraform state and local files
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/terraform.tfstate
+terraform/terraform.tfstate.backup
+
+# Go source (cloned separately)
+Server/
+
+# OS artifacts
+.DS_Store
+Thumbs.db
