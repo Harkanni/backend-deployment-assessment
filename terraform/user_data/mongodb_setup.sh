@@ -2,121 +2,178 @@
 set -euo pipefail
 
 # ─────────────────────────────────────────────────────────────────────────────
-# much-to-do — MongoDB Setup Script
-# Generates mongodb.key and starts MongoDB + full stack via Docker Compose
-# Run this after backend_setup.sh
-# Target: Ubuntu 20.04 / 22.04 / 24.04
+# mongodb_setup.sh
+# Installs MongoDB 8.0 and configures a single-node replica set.
+# Intended to run as EC2 User Data on Ubuntu 24.04 (Noble).
 # ─────────────────────────────────────────────────────────────────────────────
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+log() { echo "[INFO]  $1"; }
+ok()  { echo "[ OK ]  $1"; }
 
-log()   { echo -e "${CYAN}[INFO]${NC}  $1"; }
-ok()    { echo -e "${GREEN}[OK]${NC}    $1"; }
-warn()  { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
+log "Starting MongoDB setup..."
 
-# ─── Must run as root ─────────────────────────────────────────────────────────
-if [[ $EUID -ne 0 ]]; then
-  error "Run this script as root: sudo bash mongodb_setup.sh"
-fi
-
-SUDO_USER="${SUDO_USER:-ubuntu}"
-USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-REPO_ROOT="${REPO_ROOT:-$USER_HOME/much-to-do}"
-PROJECT_DIR="$REPO_ROOT/Server/MuchToDo"
-
-# ─── Verify backend_setup.sh has been run ────────────────────────────────────
-[ -d "$PROJECT_DIR" ]        || error "Project directory not found at $PROJECT_DIR. Run backend_setup.sh first."
-[ -f "$PROJECT_DIR/Dockerfile" ]        || error "Dockerfile not found. Run backend_setup.sh first."
-[ -f "$PROJECT_DIR/docker-compose.yml" ] || error "docker-compose.yml not found. Run backend_setup.sh first."
-command -v docker &>/dev/null           || error "Docker not found. Run backend_setup.sh first."
-
-cd "$PROJECT_DIR"
+# Get this EC2 instance's private IP
+PRIVATE_IP=$(hostname -I | awk '{print $1}')
+log "Detected private IP: ${PRIVATE_IP}"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Generate mongodb.key if missing
+# 1. Update system
 # ─────────────────────────────────────────────────────────────────────────────
-if [ ! -f "mongodb.key" ]; then
-  log "Generating mongodb.key..."
-  openssl rand -base64 756 > mongodb.key
-  chmod 400 mongodb.key
-  chown "$SUDO_USER":"$SUDO_USER" mongodb.key
-  ok "mongodb.key generated."
-else
-  ok "mongodb.key already exists — leaving it untouched."
-fi
+
+log "Updating system packages..."
+
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get upgrade -y
+
+ok "System updated."
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. Verify .env exists
+# 2. Install prerequisites
 # ─────────────────────────────────────────────────────────────────────────────
-if [ ! -f ".env" ]; then
-  error ".env file not found. Run backend_setup.sh first, then populate .env before continuing."
-fi
 
-# Warn if JWT secret is still the default placeholder
-if grep -q "your-super-secret-key-that-is-long-and-random" .env; then
-  warn "JWT_SECRET_KEY is still set to the default placeholder. Update .env before going to production."
-fi
+log "Installing prerequisites..."
 
-ok ".env found."
+apt-get install -y \
+    ca-certificates \
+    curl \
+    gnupg \
+    lsb-release
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 3. Pull latest images
-# ─────────────────────────────────────────────────────────────────────────────
-log "Pulling latest Docker images..."
-sudo -u "$SUDO_USER" docker compose pull --ignore-buildable
-ok "Images pulled."
+ok "Prerequisites installed."
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Build and start all containers
+# 3. Add MongoDB 8.0 repository
 # ─────────────────────────────────────────────────────────────────────────────
-log "Building and starting containers..."
-sudo -u "$SUDO_USER" docker compose up --build -d
-ok "Containers started."
+
+log "Adding MongoDB 8.0 repository..."
+
+mkdir -p /usr/share/keyrings
+
+curl -fsSL https://pgp.mongodb.com/server-8.0.asc \
+| gpg --dearmor \
+-o /usr/share/keyrings/mongodb-server-8.0.gpg
+
+echo "deb [ arch=amd64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" \
+> /etc/apt/sources.list.d/mongodb-org-8.0.list
+
+apt-get update -y
+
+ok "MongoDB repository added."
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. Wait for MongoDB to be healthy
+# 4. Install MongoDB
 # ─────────────────────────────────────────────────────────────────────────────
-log "Waiting for MongoDB to be healthy..."
-RETRIES=30
-COUNT=0
-until sudo -u "$SUDO_USER" docker inspect --format='{{.State.Health.Status}}' mongodb 2>/dev/null | grep -q "healthy"; do
-  COUNT=$((COUNT + 1))
-  if [ "$COUNT" -ge "$RETRIES" ]; then
-    error "MongoDB did not become healthy in time. Check logs: docker logs mongodb"
-  fi
-  echo -n "."
-  sleep 5
+
+log "Installing MongoDB..."
+
+apt-get install -y mongodb-org
+
+ok "MongoDB installed."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Configure MongoDB
+# ─────────────────────────────────────────────────────────────────────────────
+
+log "Configuring MongoDB..."
+
+cat >/etc/mongod.conf <<EOF
+storage:
+  dbPath: /var/lib/mongodb
+
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+
+processManagement:
+  timeZoneInfo: /usr/share/zoneinfo
+
+net:
+  port: 27017
+  bindIp: 0.0.0.0
+
+replication:
+  replSetName: rs0
+EOF
+
+ok "MongoDB configured."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. Enable and start MongoDB
+# ─────────────────────────────────────────────────────────────────────────────
+
+log "Starting MongoDB..."
+
+systemctl enable mongod
+systemctl restart mongod
+
+ok "MongoDB started."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. Wait until MongoDB is accepting connections
+# ─────────────────────────────────────────────────────────────────────────────
+
+log "Waiting for MongoDB..."
+
+until mongosh --quiet --eval "db.adminCommand({ ping: 1 })" >/dev/null 2>&1
+do
+    sleep 2
 done
-echo ""
-ok "MongoDB is healthy."
+
+ok "MongoDB is accepting connections."
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. Show running containers
+# 8. Initialize Replica Set (if needed)
 # ─────────────────────────────────────────────────────────────────────────────
-echo ""
-log "Running containers:"
-sudo -u "$SUDO_USER" docker compose ps
+
+log "Checking replica set..."
+
+mongosh --quiet <<EOF
+try {
+    rs.status();
+    print("Replica set already initialized.");
+} catch (e) {
+    print("Initializing replica set...");
+    rs.initiate({
+        _id: "rs0",
+        members: [
+            {
+                _id: 0,
+                host: "${PRIVATE_IP}:27017"
+            }
+        ]
+    });
+}
+EOF
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Done
+# 9. Wait until PRIMARY
 # ─────────────────────────────────────────────────────────────────────────────
-echo ""
-echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${GREEN}  MongoDB setup complete — stack is running!${NC}"
-echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo ""
-echo -e "  API          : ${CYAN}http://<your-server-ip>:8080${NC}"
-echo -e "  Mongo Express: ${CYAN}http://<your-server-ip>:8081${NC}"
-echo -e "  Redis Cmdr   : ${CYAN}http://<your-server-ip>:8082${NC}"
-echo ""
-echo -e "  Useful commands:"
-echo -e "    ${CYAN}docker compose logs -f api${NC}      — tail API logs"
-echo -e "    ${CYAN}docker compose logs -f mongodb${NC}  — tail MongoDB logs"
-echo -e "    ${CYAN}docker compose down${NC}             — stop all containers"
-echo -e "    ${CYAN}docker compose up -d${NC}            — start without rebuilding"
-echo ""
+
+log "Waiting for replica set to become PRIMARY..."
+
+until mongosh --quiet --eval \
+'quit(rs.status().myState == 1 ? 0 : 1)' >/dev/null 2>&1
+do
+    sleep 2
+done
+
+ok "Replica set is PRIMARY."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. Show deployment info
+# ─────────────────────────────────────────────────────────────────────────────
+
+echo
+echo "=================================================="
+echo " MongoDB deployment completed successfully"
+echo "--------------------------------------------------"
+echo " Version     : $(mongod --version | head -1)"
+echo " Replica Set : rs0"
+echo " Host        : ${PRIVATE_IP}:27017"
+echo " Database    : much_todo_db"
+echo "=================================================="
+
+ok "MongoDB setup complete."

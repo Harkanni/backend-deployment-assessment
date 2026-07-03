@@ -25,7 +25,7 @@ data "aws_ami" "ubuntu" {
 
   filter {
     name   = "name"
-    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-*"]
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
   }
 
   filter {
@@ -266,6 +266,14 @@ resource "aws_security_group" "mongodb" {
     description     = "Allow MongoDB from backend"
   }
 
+  ingress {
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+    description     = "Allow SSH from Bastion"
+  }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -305,7 +313,8 @@ resource "aws_instance" "bastion" {
 
 resource "aws_instance" "backend" {
   ami                    = data.aws_ami.ubuntu.id
-  instance_type          = var.instance_type
+  # instance_type          = var.instance_type
+  instance_type = "m7i-flex.large" # --- IGNORE --- Use this instance type for the backend to meet the requirement of 2 vCPUs and 8 GiB RAM
   subnet_id              = aws_subnet.private[0].id
   vpc_security_group_ids = [aws_security_group.backend.id]
   key_name               = var.key_name

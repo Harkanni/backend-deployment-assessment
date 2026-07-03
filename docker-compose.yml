@@ -1,112 +1,55 @@
 services:
-  mongo-init:
-    image: mongo:8.0
-    container_name: mongo-init
-    restart: "no"
-    entrypoint: bash -c "cp /secret/mongodb.key /keyfile/mongodb.key && chmod 400 /keyfile/mongodb.key && chown 999:999 /keyfile/mongodb.key"
-    volumes:
-      - ./mongodb.key:/secret/mongodb.key:ro
-      - mongo_keyfile:/keyfile
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
 
-  mongodb:
-    image: mongo:8.0
-    container_name: mongodb
-    restart: unless-stopped
-    depends_on:
-      mongo-init:
-        condition: service_completed_successfully
-    ports:
-      - "${MONGO_PORT:-27017}:27017"
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-example}
-      MONGO_INITDB_DATABASE: ${DB_NAME:-much_todo_db}
-    command:
-      [
-        "--replSet", "rs0",
-        "--bind_ip_all",
-        "--keyFile", "/keyfile/mongodb.key",
-      ]
-    volumes:
-      - mongo_data:/data/db
-      - mongodb_config:/data/configdb
-      - mongo_keyfile:/keyfile:ro
-    healthcheck:
-      test: echo "try { rs.status() } catch (err) { rs.initiate({_id:'rs0',members:[{_id:0,host:'${MONGO_HOST:-mongodb}:27017'}]}) }" | mongosh --port 27017 -u ${MONGO_INITDB_ROOT_USERNAME:-root} -p ${MONGO_INITDB_ROOT_PASSWORD:-example} --authenticationDatabase admin --quiet
-      interval: 10s
-      timeout: 10s
-      retries: 5
-      start_period: 40s
-    networks:
-      - backend
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    container_name: much-todo-api
 
-  mongo-express:
-    image: mongo-express:1.0.2
-    container_name: mongo-express
     restart: unless-stopped
-    depends_on:
-      - mongodb
+
     ports:
-      - "8081:8081"
+      - "${PORT:-8080}:8080"
+
+    env_file:
+      - .env
+
     environment:
-      ME_CONFIG_MONGODB_URL: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/?authSource=admin&replicaSet=rs0&directConnection=true
-      ME_CONFIG_BASICAUTH_USERNAME: ${ME_CONFIG_BASICAUTH_USERNAME:-admin}
-      ME_CONFIG_BASICAUTH_PASSWORD: ${ME_CONFIG_BASICAUTH_PASSWORD:-admin123}
+      MONGO_URI: mongodb://${MONGO_HOST}:27017/${DB_NAME}?replicaSet=rs0&directConnection=true
+      REDIS_ADDR: redis:6379
+
+    depends_on:
+      redis:
+        condition: service_healthy
+
     networks:
       - backend
 
   redis:
     image: redis:7.2
+
     container_name: redis
+
     restart: unless-stopped
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+
     volumes:
       - redis_data:/data
-    networks:
-      - backend
 
-  redis-commander:
-    image: rediscommander/redis-commander:latest
-    container_name: redis-commander
-    restart: unless-stopped
-    depends_on:
-      - redis
-    ports:
-      - "8082:8081"
-    environment:
-      - REDIS_HOSTS=local:${REDIS_HOST:-redis}:${REDIS_PORT:-6379}
-    networks:
-      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: much-todo-api
-    restart: unless-stopped
-    depends_on:
-      mongodb:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    ports:
-      - "${PORT:-8080}:8080"
-    env_file:
-      - .env
-    environment:
-      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/?authSource=admin&replicaSet=rs0&directConnection=true
-      REDIS_ADDR: redis:6379
     networks:
       - backend
 
 volumes:
-  mongo_data:
-  mongodb_config:
-  mongo_keyfile:
   redis_data:
 
 networks:
